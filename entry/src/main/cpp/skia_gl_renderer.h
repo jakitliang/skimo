@@ -17,11 +17,7 @@ struct SkiaGLRenderer {
 
     void drawFrame();
 
-    /** 压力测试：持续渲染循环，用于复现 Express GPU 崩溃。fps 建议 30~60 */
-    void setStressMode(bool enable, int fps);
-
 private:
-    void runStressLoop(int intervalMs);
     std::unique_ptr<SkiaGLRendererImpl> pImpl_;
 };
 

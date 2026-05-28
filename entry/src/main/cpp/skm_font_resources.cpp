@@ -189,6 +189,44 @@ sk_sp<SkTypeface> LoadCustomBoldFromRawfileOrVariation() {
     return nullptr;
 }
 
+static sk_sp<SkTypeface> CloneTypefaceWithWght(const sk_sp<SkTypeface>& base, float wght) {
+    if (!base) {
+        return nullptr;
+    }
+    const SkFourByteTag wghtTag = SkSetFourByteTag('w', 'g', 'h', 't');
+    const int axisCount = base->getVariationDesignParameters(nullptr, 0);
+    if (axisCount <= 0) {
+        return nullptr;
+    }
+    std::vector<SkFontParameters::Variation::Axis> axes(static_cast<size_t>(axisCount));
+    if (base->getVariationDesignParameters(axes.data(), axisCount) != axisCount) {
+        return nullptr;
+    }
+    for (const auto& a : axes) {
+        if (a.tag != wghtTag) {
+            continue;
+        }
+        float w = wght;
+        if (w > a.max) {
+            w = a.max;
+        }
+        if (w < a.min) {
+            w = a.min;
+        }
+        static SkFontArguments::VariationPosition::Coordinate s_coord;
+        s_coord.axis = wghtTag;
+        s_coord.value = w;
+        SkFontArguments args;
+        args.setVariationDesignPosition({&s_coord, 1});
+        sk_sp<SkTypeface> varied = base->makeClone(args);
+        if (varied && varied->countGlyphs() > 0) {
+            return varied;
+        }
+        break;
+    }
+    return nullptr;
+}
+
 sk_sp<SkTypeface> LoadOhosSystemTypeface() {
     if (g_cachedSystemFace) {
         return g_cachedSystemFace;
@@ -251,6 +289,83 @@ sk_sp<SkTypeface> SkmResolveDrawTypeface() {
 
 sk_sp<SkTypeface> SkmResolveCustomBoldTypeface() {
     return LoadCustomBoldFromRawfileOrVariation();
+}
+
+sk_sp<SkTypeface> SkmSansSerifWithComposeWeight(bool bold) {
+    static sk_sp<SkTypeface> s_normal;
+    static sk_sp<SkTypeface> s_bold;
+    sk_sp<SkTypeface>& cache = bold ? s_bold : s_normal;
+    if (cache) {
+        return cache;
+    }
+    const SkFontStyle style = bold ? SkFontStyle::Bold() : SkFontStyle::Normal();
+    static const char* const kDirs[] = {"/system/fonts", "/system/etc/fonts"};
+    /** 与 ui-text Platform.OHOS 中 SansSerif 别名一致，并补充常见后备 */
+    static const char* const kOHOSSansSerifAliases[] = {"HarmonyOS Sans", "Sans-serif", "sans-serif",
+                                                        "Noto Sans", "Roboto", nullptr};
+    for (const char* dir : kDirs) {
+        sk_sp<SkFontMgr> mgr = SkFontMgr_New_Custom_Directory(dir);
+        if (!mgr) {
+            continue;
+        }
+        for (int i = 0; kOHOSSansSerifAliases[i] != nullptr; ++i) {
+            sk_sp<SkTypeface> tf = mgr->matchFamilyStyle(kOHOSSansSerifAliases[i], style);
+            if (tf && tf->countGlyphs() > 0) {
+                cache = std::move(tf);
+                return cache;
+            }
+        }
+        sk_sp<SkTypeface> tf = mgr->matchFamilyStyle(nullptr, style);
+        if (tf && tf->countGlyphs() > 0) {
+            cache = std::move(tf);
+            return cache;
+        }
+    }
+    OH_LOG_Print(LOG_APP, LOG_WARN, SKM_FONT_LOG_DOMAIN, "SkiaXComponent",
+                 "SkmSansSerifWithComposeWeight: no match");
+    return nullptr;
+}
+
+sk_sp<SkTypeface> SkmHarmonyOSSansWithWght(float wght) {
+    static sk_sp<SkTypeface> s_w400;
+    static sk_sp<SkTypeface> s_w700;
+    const bool wantBold = (wght >= 550.f);
+    sk_sp<SkTypeface>& cache = wantBold ? s_w700 : s_w400;
+    if (cache) {
+        return cache;
+    }
+    static const char* const kDirs[] = {"/system/fonts", "/system/etc/fonts"};
+    static const char* const kHarmonyNames[] = {"HarmonyOS Sans", "HarmonyOS Sans SC", nullptr};
+    for (const char* dir : kDirs) {
+        sk_sp<SkFontMgr> mgr = SkFontMgr_New_Custom_Directory(dir);
+        if (!mgr) {
+            continue;
+        }
+        for (int n = 0; kHarmonyNames[n] != nullptr; ++n) {
+            sk_sp<SkTypeface> base = mgr->matchFamilyStyle(kHarmonyNames[n], SkFontStyle::Normal());
+            if (!base || base->countGlyphs() == 0) {
+                continue;
+            }
+            sk_sp<SkTypeface> varied = CloneTypefaceWithWght(base, wantBold ? 700.f : 400.f);
+            if (varied) {
+                cache = std::move(varied);
+                return cache;
+            }
+            if (wantBold) {
+                sk_sp<SkTypeface> fb = mgr->matchFamilyStyle(kHarmonyNames[n], SkFontStyle::Bold());
+                if (fb && fb->countGlyphs() > 0) {
+                    cache = std::move(fb);
+                    return cache;
+                }
+                continue;
+            }
+            cache = base;
+            return cache;
+        }
+    }
+    OH_LOG_Print(LOG_APP, LOG_WARN, SKM_FONT_LOG_DOMAIN, "SkiaXComponent",
+                 "SkmHarmonyOSSansWithWght: no HarmonyOS Sans");
+    return nullptr;
 }
 
 #endif

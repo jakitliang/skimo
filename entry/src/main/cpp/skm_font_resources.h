@@ -20,4 +20,16 @@ sk_sp<SkTypeface> SkmResolveDrawTypeface();
  */
 sk_sp<SkTypeface> SkmResolveCustomBoldTypeface();
 
+/**
+ * 对齐 CMP Platform.OHOS 下 FontFamily.SansSerif 别名顺序：HarmonyOS Sans → Sans-serif（见 PlatformFont.skiko.kt）。
+ * bold==false 为 Normal，true 为 Bold（SkFontStyle::Bold，对应 Compose FontWeight.Bold）。
+ */
+sk_sp<SkTypeface> SkmSansSerifWithComposeWeight(bool bold);
+
+/**
+ * 对齐 CustomFontDemo 中单条 SystemFont("HarmonyOS Sans") + FontVariation wght。
+ * wght 常用 400（Normal）/ 700（Bold）；可变轴不可用时回退 matchFamilyStyle 的 Normal/Bold。
+ */
+sk_sp<SkTypeface> SkmHarmonyOSSansWithWght(float wght);
+
 #endif

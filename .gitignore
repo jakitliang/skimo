@@ -51,3 +51,8 @@ compile_commands.json
 
 # Demo 输出
 skimo_demo.png
+
+.clang-tidy
+.clangd
+.hvigor
+.idea

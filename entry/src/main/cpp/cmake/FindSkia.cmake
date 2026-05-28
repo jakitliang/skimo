@@ -56,6 +56,21 @@ foreach(LIB ${SKIA_DEPS})
     endif()
 endforeach()
 
+# libskia.a 里常已编入 skparagraph 的 .o，但会引用未编进同包的符号：
+# SkUnicodes::ICU::Make、SkUnicode::*、SkShapers::HB::* 等在独立静态库中（GN m132 OHOS 产物）。
+# 必须在 libskia.a 之后把这些库也链上，否则 ld.lld 报 undefined symbol。
+set(SKIA_MODULE_LIBS
+    ${SKIA_LIBRARY_DIR}/libskshaper.a
+    ${SKIA_LIBRARY_DIR}/libskunicode_icu.a
+    ${SKIA_LIBRARY_DIR}/libskunicode_core.a
+)
+set(SKIA_MODULE_LIBS_RESOLVED)
+foreach(LIB ${SKIA_MODULE_LIBS})
+    if(EXISTS "${LIB}")
+        list(APPEND SKIA_MODULE_LIBS_RESOLVED "${LIB}")
+    endif()
+endforeach()
+
 if(APPLE)
     find_library(COREFOUNDATION_LIB CoreFoundation REQUIRED)
     find_library(COREGRAPHICS_LIB CoreGraphics REQUIRED)
@@ -81,7 +96,7 @@ add_library(skia STATIC IMPORTED GLOBAL)
 set_target_properties(skia PROPERTIES
     IMPORTED_LOCATION "${SKIA_LIBRARY_DIR}/libskia.a"
     INTERFACE_INCLUDE_DIRECTORIES "${SKIA_INCLUDE_DIR};${SKIA_INCLUDE_DIR_PUBLIC}"
-    INTERFACE_LINK_LIBRARIES "${SKIA_DEPS_RESOLVED};${SKIA_SYSTEM_LIBS};z"
+    INTERFACE_LINK_LIBRARIES "${SKIA_DEPS_RESOLVED};${SKIA_MODULE_LIBS_RESOLVED};${SKIA_SYSTEM_LIBS};z"
 )
 
 message(STATUS "Skia: ${SKIA_ROOT} (out: ${SKIA_BUILD_OUT})")

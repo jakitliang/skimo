@@ -57,22 +57,6 @@ static napi_value InitResourceManager(napi_env env, napi_callback_info info) {
     return nullptr;
 }
 
-static napi_value SetStressMode(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value args[2] = { nullptr };
-    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-    bool enable = false;
-    int fps = 60;
-    if (argc >= 1) napi_get_value_bool(env, args[0], &enable);
-    if (argc >= 2) {
-        int32_t v = 0;
-        napi_get_value_int32(env, args[1], &v);
-        fps = (v > 0 && v <= 120) ? v : 60;
-    }
-    g_renderer.setStressMode(enable, fps);
-    return nullptr;
-}
-
 static napi_value RegisterXComponent(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1] = { nullptr };
@@ -139,7 +123,6 @@ static napi_value Init(napi_env env, napi_value exports) {
 #ifdef __OHOS__
         { "initResourceManager", nullptr, InitResourceManager, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "registerXComponent", nullptr, RegisterXComponent, nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "setStressMode", nullptr, SetStressMode, nullptr, nullptr, nullptr, napi_default, nullptr },
 #endif
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);

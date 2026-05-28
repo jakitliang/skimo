@@ -13,9 +13,12 @@
 #include "include/core/SkColor.h"
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkFont.h"
+#include "include/core/SkFontMetrics.h"
+#include "include/core/SkFontStyle.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkSurface.h"
 #include "include/core/SkTypeface.h"
+#include "include/core/SkFontMgr.h"
 #include "skm_font_resources.h"
 #include "include/gpu/ganesh/GrBackendSurface.h"
 #include "include/gpu/ganesh/GrDirectContext.h"
@@ -28,11 +31,9 @@
 
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
-#include <atomic>
-#include <chrono>
+#include <memory>
 #include <cstring>
 #include <dlfcn.h>
-#include <thread>
 
 // ---------- Ganesh 路径（UseGraphite == false）----------
 struct SkiaGLRendererImpl {
@@ -47,13 +48,9 @@ struct SkiaGLRendererImpl {
     sk_sp<SkSurface> skSurface;
 };
 
-static std::atomic<bool> g_stressRunning{false};
-static std::thread g_stressThread;
-
 SkiaGLRenderer::SkiaGLRenderer() = default;
 
 SkiaGLRenderer::~SkiaGLRenderer() {
-    setStressMode(false, 0);
     release();
 }
 
@@ -188,46 +185,10 @@ void SkiaGLRenderer::resize(float width, float height) {
     if (!impl) return;
     impl->width = static_cast<int>(width);
     impl->height = static_cast<int>(height);
-    if (!g_stressRunning) drawFrame();
-}
-
-void SkiaGLRenderer::runStressLoop(int intervalMs) {
-    SkiaGLRendererImpl* impl = pImpl_.get();
-    if (!impl || impl->eglDisplay == EGL_NO_DISPLAY) {
-        g_stressRunning = false;
-        return;
-    }
-    if (!eglMakeCurrent(impl->eglDisplay, impl->eglSurface, impl->eglSurface, impl->eglContext)) {
-        OH_LOG_Print(LOG_APP, LOG_ERROR, SKM_LOG_DOMAIN, "SkiaXComponent", "stress: eglMakeCurrent fail");
-        g_stressRunning = false;
-        return;
-    }
-    OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent", "stress: loop start %d ms", intervalMs);
-    while (g_stressRunning) {
-        drawFrame();
-        std::this_thread::sleep_for(std::chrono::milliseconds(intervalMs));
-    }
-    eglMakeCurrent(impl->eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-    OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent", "stress: loop stop");
-}
-
-void SkiaGLRenderer::setStressMode(bool enable, int fps) {
-    if constexpr (UseGraphite) return;
-    if (enable) {
-        if (g_stressRunning.exchange(true)) return;
-        int intervalMs = (fps > 0 && fps <= 120) ? (1000 / fps) : 16;
-        g_stressThread = std::thread([this, intervalMs]() { runStressLoop(intervalMs); });
-    } else {
-        g_stressRunning = false;
-        if (g_stressThread.joinable()) {
-            g_stressThread.join();
-            g_stressThread = std::thread();
-        }
-    }
+    drawFrame();
 }
 
 void SkiaGLRenderer::release() {
-    setStressMode(false, 0);
     if constexpr (UseGraphite) {
         pImpl_.reset();
         return;
@@ -254,49 +215,63 @@ void SkiaGLRenderer::drawFrame() {
     SkiaGLRendererImpl* impl = pImpl_.get();
     if (!impl || !impl->skSurface) return;
     SkCanvas* canvas = impl->skSurface->getCanvas();
-    canvas->clear(SkColorSetARGB(0xFF, 0xE8, 0xE8, 0xE8));
+    canvas->clear(SkColorSetARGB(0xFF, 0xF5, 0xF5, 0xF5));
     SkPaint paint;
     paint.setAntiAlias(true);
-    paint.setColor(SK_ColorBLUE);
-    canvas->drawCircle(impl->width * 0.5f, impl->height * 0.5f,
-                      (impl->width < impl->height ? impl->width : impl->height) * 0.25f, paint);
+    paint.setColor(SkColorSetARGB(0xFF, 0x20, 0x20, 0x20));
 
-    sk_sp<SkTypeface> face = SkmResolveDrawTypeface();
-    if (face) {
-        const float shortEdge = (impl->width < impl->height ? impl->width : impl->height);
-        const float textSize = shortEdge * 0.048f;
-        paint.setColor(SkColorSetARGB(0xFF, 0x20, 0x20, 0x20));
+    /** CustomFontDemo 四行对照：Skia 在显式 wght 400/700 下应能画出第三、四行差异（非模仿 Bug）。 */
+    const float kPad = 16.0f;
+    const float kTextSize = 22.0f;
+    const float kGapAfterLine1 = 10.0f;
+    const float kGapAfterLine2 = 16.0f;
+    const float kGapAfterLine3 = 10.0f;
 
-        // Ganesh + kBottomLeft_GrSurfaceOrigin：原点在左下、Y 向上；靠屏底一侧 y 更小
-        const float y1 = impl->height * 0.28f;
-        const float y2 = impl->height * 0.20f;
+    static const char kLine1[] =
+            u8"SansSerif + Normal: The quick brown fox · 中文常规与粗体对照";
+    static const char kLine2[] = u8"SansSerif + Bold: The quick brown fox · 中文常规与粗体对照";
+    static const char kLine3[] =
+            u8"单 SystemFont 族 + Normal: The quick brown fox · 中文常规与粗体对照";
+    static const char kLine4[] =
+            u8"单 SystemFont 族 + Bold: The quick brown fox · 中文常规与粗体对照";
 
-        // Line 1：华文彩云（rawfile 优先），普通字重，不显式加粗
-        SkFont fontNormal(face, textSize);
-        fontNormal.setEdging(SkFont::Edging::kAntiAlias);
-        fontNormal.setSubpixel(true);
-        fontNormal.setEmbolden(false);
-        const char line1[] = u8"我是普通字";
-        const size_t n1 = sizeof(line1) - 1;
-        const SkScalar w1 = fontNormal.measureText(line1, n1, SkTextEncoding::kUTF8);
-        canvas->drawString(line1, (impl->width - w1) * 0.5f, y1, fontNormal, paint);
+    sk_sp<SkTypeface> tfSansN = SkmSansSerifWithComposeWeight(false);
+    sk_sp<SkTypeface> tfSansB = SkmSansSerifWithComposeWeight(true);
+    sk_sp<SkTypeface> tfSysN = SkmHarmonyOSSansWithWght(400.f);
+    sk_sp<SkTypeface> tfSysB = SkmHarmonyOSSansWithWght(700.f);
 
-        // Line 2：同一套「彩云」族；有 Bold 字库 / 可变 wght 则用真粗，否则 SkFont::setEmbolden（算法加粗，单静态 TTF 时唯一 API 级「加重」）
-        SkFont fontBold(face, textSize);
-        fontBold.setEdging(SkFont::Edging::kAntiAlias);
-        fontBold.setSubpixel(true);
-        sk_sp<SkTypeface> faceTrueBold = SkmResolveCustomBoldTypeface();
-        if (faceTrueBold) {
-            fontBold.setTypeface(faceTrueBold);
-            fontBold.setEmbolden(false);
-        } else {
-            fontBold.setEmbolden(true);
-        }
-        const char line2[] = u8"我是粗体字";
-        const size_t n2 = sizeof(line2) - 1;
-        const SkScalar w2 = fontBold.measureText(line2, n2, SkTextEncoding::kUTF8);
-        canvas->drawString(line2, (impl->width - w2) * 0.5f, y2, fontBold, paint);
+    sk_sp<SkTypeface> probeTf = tfSansN ? tfSansN : tfSansB;
+    if (!probeTf) {
+        probeTf = tfSysN ? tfSysN : tfSysB;
     }
+    float y = static_cast<float>(impl->height) - kPad;
+    if (probeTf) {
+        SkFontMetrics fm;
+        SkFont(probeTf, kTextSize).getMetrics(&fm);
+        y += fm.fAscent;
+    }
+
+    auto drawLineLeft = [&](const sk_sp<SkTypeface>& tf, const char* utf8, float gapBelowLine) {
+        if (!tf) {
+            OH_LOG_Print(LOG_APP, LOG_WARN, SKM_LOG_DOMAIN, "SkiaXComponent",
+                         "CMP repro: missing typeface for a line");
+            y -= kTextSize * 1.28f + gapBelowLine;
+            return;
+        }
+        SkFont font(tf, kTextSize);
+        font.setEdging(SkFont::Edging::kAntiAlias);
+        font.setSubpixel(true);
+        SkFontMetrics fm;
+        font.getMetrics(&fm);
+        canvas->drawString(utf8, kPad, y, font, paint);
+        y -= (fm.fDescent - fm.fAscent) + gapBelowLine;
+    };
+
+    // Spacer 与 CMP 一致：10 / 16 / 10 dp，此处按 px 近似
+    drawLineLeft(tfSansN, kLine1, kGapAfterLine1);
+    drawLineLeft(tfSansB, kLine2, kGapAfterLine2);
+    drawLineLeft(tfSysN, kLine3, kGapAfterLine3);
+    drawLineLeft(tfSysB, kLine4, 0.f);
 
     impl->grContext->flushAndSubmit();
     eglSwapBuffers(impl->eglDisplay, impl->eglSurface);
