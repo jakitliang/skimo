@@ -30,9 +30,12 @@ function registerSkiaSurface(tag: string, slot: number, controller: XComponentCo
   testNapi.registerXComponent(nativePtr, slot);
 }
 
+/** Surface 2 在 Scroll 内，画布高度需固定（vp），便于纵向滚动 */
+const SURFACE2_CANVAS_HEIGHT_VP: number = 640;
+
 /**
  * 上：skiaSurface → g_renderer（橙色系精灵）
- * 下：skiaSurface2 → g_renderer_1（蓝色系精灵）
+ * 下：skiaSurface2 → g_renderer_1（蓝色系精灵），包在 Scroll 里
  */
 @Entry
 @Component
@@ -43,6 +46,7 @@ struct Index {
   private skiaController: XComponentController = new XComponentController();
   private skiaController2: XComponentController = new XComponentController();
   private spriteCountTimer: number = -1;
+  private surface2Scroller: Scroller = new Scroller();
 
   private refreshSpriteCounts(): void {
     this.surface1Sprites = testNapi.getSpriteCount();
@@ -129,23 +133,33 @@ struct Index {
           .layoutWeight(1)
           .backgroundColor('#e0e0e0')
 
-        Text(`Surface 2 - ${this.surface2Sprites}`)
-          .fontSize(12)
-          .fontColor('#666666')
-          .margin({ top: 4, bottom: 2 })
+        Scroll(this.surface2Scroller) {
+          Column() {
+            Text(`Surface 2 - ${this.surface2Sprites}`)
+              .fontSize(12)
+              .fontColor('#666666')
+              .margin({ top: 4, bottom: 2 })
+              .width('100%')
 
-        XComponent({
-          id: 'skiaSurface2',
-          type: 'surface',
-          libraryname: 'entry',
-          controller: this.skiaController2
-        })
-          .onLoad((context?: object) => {
-            registerSkiaSurface('skiaSurface2', 1, this.skiaController2, context);
-          })
+            XComponent({
+              id: 'skiaSurface2',
+              type: 'surface',
+              libraryname: 'entry',
+              controller: this.skiaController2
+            })
+              .onLoad((context?: object) => {
+                registerSkiaSurface('skiaSurface2', 1, this.skiaController2, context);
+              })
+              .width('100%')
+              .height(SURFACE2_CANVAS_HEIGHT_VP)
+              .backgroundColor('#d8d8d8')
+          }
           .width('100%')
-          .layoutWeight(1)
-          .backgroundColor('#d8d8d8')
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .scrollBar(BarState.Auto)
+        .edgeEffect(EdgeEffect.Spring)
       }
       .layoutWeight(1)
       .width('100%')
