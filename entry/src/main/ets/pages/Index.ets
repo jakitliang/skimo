@@ -1,35 +1,65 @@
-import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import testNapi from 'libentry.so';
 
 const DOMAIN = 0x0000;
 const TAG = 'SkiaXComponent';
 
-/** onLoad 回调传入的 context 类型（含 getNativeXComponent），避免 ArkTS 报 object 无此属性 */
-interface XComponentLoadContext {
-  getNativeXComponent(): Promise<number>;
+/** onLoad 的 context 即 native exports，含 getNativeXComponent */
+interface NativeXComponentExports {
+  getNativeXComponent(): number;
+}
+
+function registerSkiaSurface(tag: string, slot: number, controller: XComponentController,
+  context?: object): void {
+  let ctx: NativeXComponentExports | undefined = undefined;
+  if (context != null) {
+    ctx = context as NativeXComponentExports;
+  } else {
+    ctx = controller.getXComponentContext() as NativeXComponentExports;
+  }
+  if (ctx == null || typeof ctx.getNativeXComponent !== 'function') {
+    hilog.warn(DOMAIN, tag, 'getNativeXComponent missing; rely on native OnSurfaceCreated + id');
+    return;
+  }
+  const nativePtr: number = ctx.getNativeXComponent();
+  if (nativePtr === 0) {
+    hilog.warn(DOMAIN, tag, 'getNativeXComponent returned 0');
+    return;
+  }
+  hilog.info(DOMAIN, tag, 'registerXComponent slot=%{public}d ptr=%{public}d', slot, nativePtr);
+  testNapi.registerXComponent(nativePtr, slot);
 }
 
 /**
- * 单 XComponent + 单 Native 渲染器：Surface 创建/尺寸变化时在 native 侧各画一帧。
+ * 上：skiaSurface → g_renderer（橙色系精灵）
+ * 下：skiaSurface2 → g_renderer_1（蓝色系精灵）
  */
 @Entry
 @Component
 struct Index {
   @State message: string = 'Skia on OHOS';
-  private xComponentController: XComponentController = new XComponentController();
+  @State surface1Sprites: number = 0;
+  @State surface2Sprites: number = 0;
+  private skiaController: XComponentController = new XComponentController();
+  private skiaController2: XComponentController = new XComponentController();
+  private spriteCountTimer: number = -1;
+
+  private refreshSpriteCounts(): void {
+    this.surface1Sprites = testNapi.getSpriteCount();
+    this.surface2Sprites = testNapi.getSpriteCount2();
+  }
 
   aboutToAppear(): void {
-    try {
-      const host = this.getUIContext().getHostContext();
-      if (host) {
-        const ctx = host as common.UIAbilityContext;
-        testNapi.initResourceManager(ctx.resourceManager);
-      } else {
-        hilog.warn(DOMAIN, TAG, 'initResourceManager: getHostContext() null');
-      }
-    } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'initResourceManager: %{public}s', String(e));
+    this.refreshSpriteCounts();
+    this.spriteCountTimer = setInterval(() => {
+      this.refreshSpriteCounts();
+    }, 300);
+  }
+
+  aboutToDisappear(): void {
+    if (this.spriteCountTimer >= 0) {
+      clearInterval(this.spriteCountTimer);
+      this.spriteCountTimer = -1;
     }
   }
 
@@ -40,37 +70,85 @@ struct Index {
         .fontWeight(FontWeight.Bold)
         .margin(12)
 
-      XComponent({
-        id: 'skiaSurface',
-        type: 'surface',
-        libraryname: 'entry',
-        controller: this.xComponentController
-      })
-        .onLoad((context?: XComponentLoadContext) => {
-          hilog.info(DOMAIN, TAG, 'XComponent onLoad');
-          if (context == null) {
-            return;
-          }
-          const tryRegister = (ctx: XComponentLoadContext): boolean => {
-            if (typeof ctx.getNativeXComponent === 'function') {
-              ctx.getNativeXComponent().then((nativePtr: number) => {
-                hilog.info(DOMAIN, TAG, 'getNativeXComponent ok, registerXComponent');
-                testNapi.registerXComponent(nativePtr);
-              }).catch((err: Error) => {
-                hilog.warn(DOMAIN, TAG, 'getNativeXComponent failed: %{public}s', err.message);
-              });
-              return true;
-            }
-            return false;
-          };
-          if (tryRegister(context)) {
-            return;
-          }
-          hilog.info(DOMAIN, TAG, 'getNativeXComponent not exposed here; using native Init exports registration');
+      Row() {
+        Button('Add 1')
+          .layoutWeight(1)
+          .margin({ right: 6 })
+          .onClick(() => {
+            testNapi.burstDraw();
+            this.refreshSpriteCounts();
+          })
+
+        Button('Add 2')
+          .layoutWeight(1)
+          .margin({ left: 6 })
+          .onClick(() => {
+            testNapi.burstDraw2();
+            this.refreshSpriteCounts();
+          })
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, bottom: 4 })
+
+      Row() {
+        Button('Sub 1')
+          .layoutWeight(1)
+          .margin({ right: 6 })
+          .onClick(() => {
+            testNapi.reduceSprites();
+            this.refreshSpriteCounts();
+          })
+
+        Button('Sub 2')
+          .layoutWeight(1)
+          .margin({ left: 6 })
+          .onClick(() => {
+            testNapi.reduceSprites2();
+            this.refreshSpriteCounts();
+          })
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, bottom: 8 })
+
+      Column() {
+        Text(`Surface 1 - ${this.surface1Sprites}`)
+          .fontSize(12)
+          .fontColor('#666666')
+          .margin({ bottom: 2 })
+
+        XComponent({
+          id: 'skiaSurface',
+          type: 'surface',
+          libraryname: 'entry',
+          controller: this.skiaController
         })
-        .width('100%')
-        .height('60%')
-        .backgroundColor('#e0e0e0')
+          .onLoad((context?: object) => {
+            registerSkiaSurface('skiaSurface', 0, this.skiaController, context);
+          })
+          .width('100%')
+          .layoutWeight(1)
+          .backgroundColor('#e0e0e0')
+
+        Text(`Surface 2 - ${this.surface2Sprites}`)
+          .fontSize(12)
+          .fontColor('#666666')
+          .margin({ top: 4, bottom: 2 })
+
+        XComponent({
+          id: 'skiaSurface2',
+          type: 'surface',
+          libraryname: 'entry',
+          controller: this.skiaController2
+        })
+          .onLoad((context?: object) => {
+            registerSkiaSurface('skiaSurface2', 1, this.skiaController2, context);
+          })
+          .width('100%')
+          .layoutWeight(1)
+          .backgroundColor('#d8d8d8')
+      }
+      .layoutWeight(1)
+      .width('100%')
     }
     .width('100%')
     .height('100%')

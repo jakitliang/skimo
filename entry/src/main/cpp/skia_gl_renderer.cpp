@@ -1,6 +1,6 @@
 /**
  * EGL + Skia 渲染：从 OHNativeWindow 创建 EGL 表面，用 Skia GPU 后端绘制到屏幕。
- * 通过 skia_renderer_config.h 的 UseGraphite 切换 Ganesh(false) / Graphite(true) 入口。
+ * attach 完成后由独立渲染线程循环调用 drawFrame()。
  */
 #ifdef __OHOS__
 
@@ -12,14 +12,9 @@
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
 #include "include/core/SkColorSpace.h"
-#include "include/core/SkFont.h"
-#include "include/core/SkFontMetrics.h"
-#include "include/core/SkFontStyle.h"
 #include "include/core/SkPaint.h"
+#include "include/core/SkPath.h"
 #include "include/core/SkSurface.h"
-#include "include/core/SkTypeface.h"
-#include "include/core/SkFontMgr.h"
-#include "skm_font_resources.h"
 #include "include/gpu/ganesh/GrBackendSurface.h"
 #include "include/gpu/ganesh/GrDirectContext.h"
 #include "include/gpu/ganesh/SkSurfaceGanesh.h"
@@ -31,22 +26,206 @@
 
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
-#include <memory>
-#include <cstring>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <dlfcn.h>
+#include <memory>
+#include <thread>
+#include <vector>
 
-// ---------- Ganesh 路径（UseGraphite == false）----------
+enum class SpriteShape : uint8_t {
+    Circle,
+    Square,
+    Triangle,
+};
+
+struct Sprite {
+    float x = 0.f;
+    float y = 0.f;
+    float w = 12.f;
+    float h = 12.f;
+    float vx = 1.f;
+    float scale = 1.f;
+    float scaleDir = 0.015f;
+    SpriteShape shape = SpriteShape::Circle;
+    SkColor color = SK_ColorBLACK;
+    float boundsW = 0.f;
+    float boundsH = 0.f;
+
+    float scaledW() const { return w * scale; }
+    float scaledH() const { return h * scale; }
+
+    void setBounds(float bw, float bh) {
+        boundsW = bw;
+        boundsH = bh;
+    }
+
+    void onUpdate() {
+        x += vx;
+        scale += scaleDir;
+        if (scale < 0.75f || scale > 1.25f) {
+            scaleDir = -scaleDir;
+        }
+
+        const float sw = scaledW();
+        const float sh = scaledH();
+        if (x < 0.f) {
+            x = 0.f;
+            vx = std::abs(vx);
+        }
+        if (x + sw > boundsW) {
+            x = boundsW - sw;
+            vx = -std::abs(vx);
+        }
+        if (y < 0.f) {
+            y = 0.f;
+        }
+        if (y + sh > boundsH) {
+            y = boundsH - sh;
+        }
+    }
+
+    void onDraw(SkCanvas* canvas) const {
+        if (!canvas) {
+            return;
+        }
+        SkPaint paint;
+        paint.setAntiAlias(true);
+        paint.setColor(color);
+        paint.setStyle(SkPaint::kFill_Style);
+
+        const float sw = scaledW();
+        const float sh = scaledH();
+
+        switch (shape) {
+        case SpriteShape::Circle:
+            canvas->drawCircle(x + sw * 0.5f, y + sh * 0.5f, std::min(sw, sh) * 0.5f, paint);
+            break;
+        case SpriteShape::Square:
+            canvas->drawRect(SkRect::MakeXYWH(x, y, sw, sh), paint);
+            break;
+        case SpriteShape::Triangle: {
+            const float cx = x + sw * 0.5f;
+            SkPath path;
+            path.moveTo(cx, y);
+            path.lineTo(x + sw, y + sh);
+            path.lineTo(x, y + sh);
+            path.close();
+            canvas->drawPath(path, paint);
+            break;
+        }
+        }
+    }
+};
+
 struct SkiaGLRendererImpl {
     EGLDisplay eglDisplay = EGL_NO_DISPLAY;
     EGLContext eglContext = EGL_NO_CONTEXT;
     EGLSurface eglSurface = EGL_NO_SURFACE;
     EGLConfig eglConfig = nullptr;
-    int width = 0;
-    int height = 0;
+    std::atomic<int> width{0};
+    std::atomic<int> height{0};
 
     sk_sp<GrDirectContext> grContext;
     sk_sp<SkSurface> skSurface;
+
+    std::atomic<bool> running{false};
+    std::thread renderThread;
+    int visualSlot = 0;
+    void* nativeWindow = nullptr;
+
+    std::vector<Sprite> sprites;
+    uint32_t spriteSeed = 0xC0FFEEu;
 };
+
+static constexpr int kInitialSpriteCount = 64; // 24
+static constexpr int kBurstAddSprites = 1024; // 80
+static constexpr int kBurstRemoveSprites = 1024; // 80
+static constexpr int kMaxSprites = 100000; // 10000
+
+static float Rand01(uint32_t& seed) {
+    seed = seed * 1103515245u + 12345u;
+    return static_cast<float>((seed >> 16) & 0x7FFF) / 32767.f;
+}
+
+static SkColor BaseColorForSlot(int slot) {
+    if (slot == 1) {
+        return SkColorSetARGB(0xFF, 0x20, 0x80, 0xE0);
+    }
+    return SkColorSetARGB(0xFF, 0xFF, 0x8C, 0x00);
+}
+
+static SkColor VaryColor(SkColor base, uint32_t& seed) {
+    const int r = SkColorGetR(base);
+    const int g = SkColorGetG(base);
+    const int b = SkColorGetB(base);
+    const float t = Rand01(seed) * 2.f - 1.f;
+    const int dr = static_cast<int>(t * 40.f);
+    const int dg = static_cast<int>((Rand01(seed) * 2.f - 1.f) * 40.f);
+    const int db = static_cast<int>((Rand01(seed) * 2.f - 1.f) * 40.f);
+    return SkColorSetARGB(0xFF,
+        static_cast<uint8_t>(std::clamp(r + dr, 0, 255)),
+        static_cast<uint8_t>(std::clamp(g + dg, 0, 255)),
+        static_cast<uint8_t>(std::clamp(b + db, 0, 255)));
+}
+
+static Sprite MakeRandomSprite(float viewW, float viewH, int visualSlot, uint32_t& seed) {
+    Sprite s;
+    s.setBounds(viewW, viewH);
+
+    constexpr float kMargin = 6.f;
+    constexpr float kMinSize = 8.f;
+    constexpr float kMaxSize = 20.f;
+
+    s.w = kMinSize + Rand01(seed) * (kMaxSize - kMinSize);
+    s.h = kMinSize + Rand01(seed) * (kMaxSize - kMinSize);
+
+    const float maxX = std::max(kMargin, viewW - kMargin - s.w);
+    const float maxY = std::max(kMargin, viewH - kMargin - s.h);
+    s.x = kMargin + Rand01(seed) * (maxX - kMargin);
+    s.y = kMargin + Rand01(seed) * (maxY - kMargin);
+
+    s.vx = (Rand01(seed) > 0.5f ? 1.f : -1.f) * (0.4f + Rand01(seed) * 1.2f);
+    s.scale = 0.85f + Rand01(seed) * 0.3f;
+    s.scaleDir = (Rand01(seed) > 0.5f ? 1.f : -1.f) * (0.008f + Rand01(seed) * 0.012f);
+
+    const int shapePick = static_cast<int>(Rand01(seed) * 3.f) % 3;
+    s.shape = static_cast<SpriteShape>(shapePick);
+    s.color = VaryColor(BaseColorForSlot(visualSlot), seed);
+    return s;
+}
+
+static void SyncSpriteBounds(std::vector<Sprite>& sprites, float viewW, float viewH) {
+    for (Sprite& s : sprites) {
+        s.setBounds(viewW, viewH);
+        const float sw = s.scaledW();
+        const float sh = s.scaledH();
+        if (s.x + sw > viewW) {
+            s.x = std::max(0.f, viewW - sw);
+        }
+        if (s.y + sh > viewH) {
+            s.y = std::max(0.f, viewH - sh);
+        }
+    }
+}
+
+static void EnsureSpriteCount(SkiaGLRendererImpl* impl, size_t target) {
+    if (!impl || target == 0) {
+        return;
+    }
+    const float w = static_cast<float>(impl->width.load(std::memory_order_relaxed));
+    const float h = static_cast<float>(impl->height.load(std::memory_order_relaxed));
+    if (w <= 0.f || h <= 0.f) {
+        return;
+    }
+    const size_t capped = std::min(target, static_cast<size_t>(kMaxSprites));
+    while (impl->sprites.size() < capped) {
+        impl->sprites.push_back(MakeRandomSprite(w, h, impl->visualSlot, impl->spriteSeed));
+    }
+}
 
 SkiaGLRenderer::SkiaGLRenderer() = default;
 
@@ -54,19 +233,41 @@ SkiaGLRenderer::~SkiaGLRenderer() {
     release();
 }
 
+void SkiaGLRenderer::setVisualSlot(int slot) {
+    visualSlot_ = slot;
+    SkiaGLRendererImpl* impl = pImpl_.get();
+    if (impl) {
+        impl->visualSlot = slot;
+    }
+}
+
 bool SkiaGLRenderer::attach(void* nativeWindow, float width, float height) {
     if (nativeWindow == nullptr || width <= 0 || height <= 0) return false;
+
+    SkiaGLRendererImpl* existing = pImpl_.get();
+    if (existing && existing->running.load(std::memory_order_acquire) &&
+        existing->nativeWindow == nativeWindow) {
+        existing->width.store(static_cast<int>(width), std::memory_order_relaxed);
+        existing->height.store(static_cast<int>(height), std::memory_order_relaxed);
+        SyncSpriteBounds(existing->sprites, width, height);
+        OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                     "attach: same window, updated size only slot=%{public}d", existing->visualSlot);
+        return true;
+    }
+
     release();
 
     if constexpr (UseGraphite) {
         OH_LOG_Print(LOG_APP, LOG_WARN, SKM_LOG_DOMAIN, "SkiaXComponent",
-            "Graphite path: not implemented; set UseGraphite=false or implement Graphite Vulkan backend");
+            "Graphite path: not implemented; set UseGraphite=false");
         return false;
     }
 
     auto impl = std::make_unique<SkiaGLRendererImpl>();
-    impl->width = static_cast<int>(width);
-    impl->height = static_cast<int>(height);
+    impl->visualSlot = visualSlot_;
+    impl->nativeWindow = nativeWindow;
+    impl->width.store(static_cast<int>(width), std::memory_order_relaxed);
+    impl->height.store(static_cast<int>(height), std::memory_order_relaxed);
 
     EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (display == EGL_NO_DISPLAY) {
@@ -124,7 +325,6 @@ bool SkiaGLRenderer::attach(void* nativeWindow, float width, float height) {
         return false;
     }
 
-    // OHOS 上 eglGetProcAddress 对部分符号常返回 null，用 AssembleGLES + eglGetProcAddress + dlsym(RTLD_DEFAULT) 兜底
     auto getProc = [](void* ctx, const char name[]) -> GrGLFuncPtr {
         GrGLFuncPtr p = reinterpret_cast<GrGLFuncPtr>(eglGetProcAddress(name));
         if (p) return p;
@@ -151,11 +351,12 @@ bool SkiaGLRenderer::attach(void* nativeWindow, float width, float height) {
     }
     impl->grContext = std::move(grContext);
 
+    const int w = impl->width.load(std::memory_order_relaxed);
+    const int h = impl->height.load(std::memory_order_relaxed);
     GrGLFramebufferInfo fbInfo;
     fbInfo.fFBOID = 0;
     fbInfo.fFormat = 0x8058; /* GL_RGBA8 */
-    GrBackendRenderTarget backendRT = GrBackendRenderTargets::MakeGL(
-        impl->width, impl->height, 0, 8, fbInfo);
+    GrBackendRenderTarget backendRT = GrBackendRenderTargets::MakeGL(w, h, 0, 8, fbInfo);
     sk_sp<SkSurface> skSurface = SkSurfaces::WrapBackendRenderTarget(
         impl->grContext.get(), backendRT, kBottomLeft_GrSurfaceOrigin,
         kRGBA_8888_SkColorType, nullptr, nullptr);
@@ -170,22 +371,26 @@ bool SkiaGLRenderer::attach(void* nativeWindow, float width, float height) {
     }
     impl->skSurface = std::move(skSurface);
 
+    eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+
+    EnsureSpriteCount(impl.get(), static_cast<size_t>(kInitialSpriteCount));
+
     pImpl_ = std::move(impl);
-    drawFrame();
+    startRenderLoop();
+    OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                 "attach ok, render loop started, sprites=%{public}zu", pImpl_->sprites.size());
     return true;
 }
 
 void SkiaGLRenderer::resize(float width, float height) {
     if constexpr (UseGraphite) {
-        (void)width;
-        (void)height;
         return;
     }
     SkiaGLRendererImpl* impl = pImpl_.get();
-    if (!impl) return;
-    impl->width = static_cast<int>(width);
-    impl->height = static_cast<int>(height);
-    drawFrame();
+    if (!impl || width <= 0 || height <= 0) return;
+    impl->width.store(static_cast<int>(width), std::memory_order_relaxed);
+    impl->height.store(static_cast<int>(height), std::memory_order_relaxed);
+    SyncSpriteBounds(impl->sprites, width, height);
 }
 
 void SkiaGLRenderer::release() {
@@ -193,8 +398,11 @@ void SkiaGLRenderer::release() {
         pImpl_.reset();
         return;
     }
+    stopRenderLoop();
+
     SkiaGLRendererImpl* impl = pImpl_.get();
     if (!impl) return;
+    impl->sprites.clear();
     impl->skSurface.reset();
     impl->grContext.reset();
     if (impl->eglDisplay != EGL_NO_DISPLAY) {
@@ -208,70 +416,104 @@ void SkiaGLRenderer::release() {
     pImpl_.reset();
 }
 
+void SkiaGLRenderer::startRenderLoop() {
+    SkiaGLRendererImpl* impl = pImpl_.get();
+    if (!impl) return;
+    bool expected = false;
+    if (!impl->running.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        return;
+    }
+    impl->renderThread = std::thread(&SkiaGLRenderer::renderLoop, this);
+}
+
+void SkiaGLRenderer::burstDraw() {
+    SkiaGLRendererImpl* impl = pImpl_.get();
+    if (!impl) {
+        return;
+    }
+    const size_t before = impl->sprites.size();
+    const size_t target = std::min(before + static_cast<size_t>(kBurstAddSprites),
+                                   static_cast<size_t>(kMaxSprites));
+    EnsureSpriteCount(impl, target);
+    OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                 "burstDraw: sprites %{public}zu -> %{public}zu", before, impl->sprites.size());
+}
+
+void SkiaGLRenderer::reduceSprites() {
+    SkiaGLRendererImpl* impl = pImpl_.get();
+    if (!impl || impl->sprites.empty()) {
+        return;
+    }
+    const size_t before = impl->sprites.size();
+    const size_t target = (before > static_cast<size_t>(kBurstRemoveSprites))
+        ? (before - static_cast<size_t>(kBurstRemoveSprites))
+        : 0;
+    impl->sprites.resize(target);
+    OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                 "reduceSprites: sprites %{public}zu -> %{public}zu", before, impl->sprites.size());
+}
+
+int SkiaGLRenderer::spriteCount() const {
+    const SkiaGLRendererImpl* impl = pImpl_.get();
+    if (!impl) {
+        return 0;
+    }
+    return static_cast<int>(impl->sprites.size());
+}
+
+void SkiaGLRenderer::stopRenderLoop() {
+    SkiaGLRendererImpl* impl = pImpl_.get();
+    if (!impl) return;
+    impl->running.store(false, std::memory_order_release);
+    if (impl->renderThread.joinable()) {
+        impl->renderThread.join();
+    }
+}
+
+void SkiaGLRenderer::renderLoop() {
+    SkiaGLRendererImpl* impl = pImpl_.get();
+    if (!impl) return;
+
+    if (!eglMakeCurrent(impl->eglDisplay, impl->eglSurface, impl->eglSurface, impl->eglContext)) {
+        OH_LOG_Print(LOG_APP, LOG_ERROR, SKM_LOG_DOMAIN, "SkiaXComponent",
+                     "renderLoop: eglMakeCurrent fail");
+        impl->running.store(false, std::memory_order_release);
+        return;
+    }
+
+//    constexpr auto kFrameInterval = std::chrono::milliseconds(16);
+    while (impl->running.load(std::memory_order_acquire)) {
+        drawFrame();
+//        std::this_thread::sleep_for(kFrameInterval);
+    }
+
+    eglMakeCurrent(impl->eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+}
+
 void SkiaGLRenderer::drawFrame() {
     if constexpr (UseGraphite) {
         return;
     }
     SkiaGLRendererImpl* impl = pImpl_.get();
     if (!impl || !impl->skSurface) return;
+
+    const float viewW = static_cast<float>(impl->width.load(std::memory_order_relaxed));
+    const float viewH = static_cast<float>(impl->height.load(std::memory_order_relaxed));
+    if (viewW <= 0.f || viewH <= 0.f) {
+        return;
+    }
+
     SkCanvas* canvas = impl->skSurface->getCanvas();
     canvas->clear(SkColorSetARGB(0xFF, 0xF5, 0xF5, 0xF5));
-    SkPaint paint;
-    paint.setAntiAlias(true);
-    paint.setColor(SkColorSetARGB(0xFF, 0x20, 0x20, 0x20));
 
-    /** CustomFontDemo 四行对照：Skia 在显式 wght 400/700 下应能画出第三、四行差异（非模仿 Bug）。 */
-    const float kPad = 16.0f;
-    const float kTextSize = 22.0f;
-    const float kGapAfterLine1 = 10.0f;
-    const float kGapAfterLine2 = 16.0f;
-    const float kGapAfterLine3 = 10.0f;
-
-    static const char kLine1[] =
-            u8"SansSerif + Normal: The quick brown fox · 中文常规与粗体对照";
-    static const char kLine2[] = u8"SansSerif + Bold: The quick brown fox · 中文常规与粗体对照";
-    static const char kLine3[] =
-            u8"单 SystemFont 族 + Normal: The quick brown fox · 中文常规与粗体对照";
-    static const char kLine4[] =
-            u8"单 SystemFont 族 + Bold: The quick brown fox · 中文常规与粗体对照";
-
-    sk_sp<SkTypeface> tfSansN = SkmSansSerifWithComposeWeight(false);
-    sk_sp<SkTypeface> tfSansB = SkmSansSerifWithComposeWeight(true);
-    sk_sp<SkTypeface> tfSysN = SkmHarmonyOSSansWithWght(400.f);
-    sk_sp<SkTypeface> tfSysB = SkmHarmonyOSSansWithWght(700.f);
-
-    sk_sp<SkTypeface> probeTf = tfSansN ? tfSansN : tfSansB;
-    if (!probeTf) {
-        probeTf = tfSysN ? tfSysN : tfSysB;
+    const size_t n = impl->sprites.size();
+    for (size_t i = 0; i < n; ++i) {
+        impl->sprites[i].setBounds(viewW, viewH);
+        impl->sprites[i].onUpdate();
     }
-    float y = static_cast<float>(impl->height) - kPad;
-    if (probeTf) {
-        SkFontMetrics fm;
-        SkFont(probeTf, kTextSize).getMetrics(&fm);
-        y += fm.fAscent;
+    for (size_t i = 0; i < n; ++i) {
+        impl->sprites[i].onDraw(canvas);
     }
-
-    auto drawLineLeft = [&](const sk_sp<SkTypeface>& tf, const char* utf8, float gapBelowLine) {
-        if (!tf) {
-            OH_LOG_Print(LOG_APP, LOG_WARN, SKM_LOG_DOMAIN, "SkiaXComponent",
-                         "CMP repro: missing typeface for a line");
-            y -= kTextSize * 1.28f + gapBelowLine;
-            return;
-        }
-        SkFont font(tf, kTextSize);
-        font.setEdging(SkFont::Edging::kAntiAlias);
-        font.setSubpixel(true);
-        SkFontMetrics fm;
-        font.getMetrics(&fm);
-        canvas->drawString(utf8, kPad, y, font, paint);
-        y -= (fm.fDescent - fm.fAscent) + gapBelowLine;
-    };
-
-    // Spacer 与 CMP 一致：10 / 16 / 10 dp，此处按 px 近似
-    drawLineLeft(tfSansN, kLine1, kGapAfterLine1);
-    drawLineLeft(tfSansB, kLine2, kGapAfterLine2);
-    drawLineLeft(tfSysN, kLine3, kGapAfterLine3);
-    drawLineLeft(tfSysB, kLine4, 0.f);
 
     impl->grContext->flushAndSubmit();
     eglSwapBuffers(impl->eglDisplay, impl->eglSurface);

@@ -20,7 +20,7 @@ include_directories(${NATIVERENDER_ROOT_PATH}
 
 set(ENTRY_SOURCES napi_init.cpp)
 if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
-    list(APPEND ENTRY_SOURCES skia_gl_renderer.cpp skm_font_resources.cpp)
+    list(APPEND ENTRY_SOURCES skia_gl_renderer.cpp)
     add_compile_definitions(__OHOS__=1)
 endif()
 
@@ -28,5 +28,5 @@ add_library(entry SHARED ${ENTRY_SOURCES})
 target_link_libraries(entry PUBLIC libace_napi.z.so skia)
 # OHOS: EGL/GLES 用于 Skia GPU 渲染；ace_ndk.z 提供 OH_NativeXComponent_*；hilog_ndk.z 用于 HiLog
 if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
-    target_link_libraries(entry PUBLIC EGL GLESv2 ace_ndk.z hilog_ndk.z rawfile.z)
+    target_link_libraries(entry PUBLIC EGL GLESv2 ace_ndk.z hilog_ndk.z)
 endif()
