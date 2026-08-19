@@ -42,8 +42,10 @@ set(SKIA_LIBRARY_DIR "${SKIA_BUILD_OUT}")
 set(SKIA_DEPS
     ${SKIA_LIBRARY_DIR}/libbentleyottmann.a
     ${SKIA_LIBRARY_DIR}/libexpat.a
+    ${SKIA_LIBRARY_DIR}/libfreetype2.a
     ${SKIA_LIBRARY_DIR}/libharfbuzz.a
     ${SKIA_LIBRARY_DIR}/libicu.a
+    ${SKIA_LIBRARY_DIR}/libjsonreader.a
     ${SKIA_LIBRARY_DIR}/libpng.a
     ${SKIA_LIBRARY_DIR}/libskcms.a
     ${SKIA_LIBRARY_DIR}/libwuffs.a

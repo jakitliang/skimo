@@ -12,9 +12,13 @@
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
 #include "include/core/SkColorSpace.h"
+#include "include/core/SkFont.h"
+#include "include/core/SkFontMgr.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkPath.h"
+#include "include/core/SkPathBuilder.h"
 #include "include/core/SkSurface.h"
+#include "include/core/SkTypeface.h"
 #include "include/gpu/ganesh/GrBackendSurface.h"
 #include "include/gpu/ganesh/GrDirectContext.h"
 #include "include/gpu/ganesh/SkSurfaceGanesh.h"
@@ -31,10 +35,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <dlfcn.h>
 #include <memory>
 #include <thread>
 #include <vector>
+
+SK_API sk_sp<SkFontMgr> SkFontMgr_New_OHOS();
 
 enum class SpriteShape : uint8_t {
     Circle,
@@ -109,11 +116,12 @@ struct Sprite {
             break;
         case SpriteShape::Triangle: {
             const float cx = x + sw * 0.5f;
-            SkPath path;
-            path.moveTo(cx, y);
-            path.lineTo(x + sw, y + sh);
-            path.lineTo(x, y + sh);
-            path.close();
+            SkPathBuilder pb;
+            pb.moveTo(cx, y);
+            pb.lineTo(x + sw, y + sh);
+            pb.lineTo(x, y + sh);
+            pb.close();
+            SkPath path = pb.detach();
             canvas->drawPath(path, paint);
             break;
         }
@@ -225,6 +233,352 @@ static void EnsureSpriteCount(SkiaGLRendererImpl* impl, size_t target) {
     while (impl->sprites.size() < capped) {
         impl->sprites.push_back(MakeRandomSprite(w, h, impl->visualSlot, impl->spriteSeed));
     }
+}
+
+static void DrawFontTestOverlay(SkCanvas* canvas, size_t spriteCount, float viewW, float viewH) {
+    if (!canvas || viewW <= 0.f || viewH <= 0.f) {
+        return;
+    }
+
+    const float panelW = std::min(viewW - 16.f, 980.f);
+    const float panelH = std::min(viewH * 0.52f, 420.f);
+    const SkRect panel = SkRect::MakeXYWH(8.f, 8.f, std::max(260.f, panelW), std::max(300.f, panelH));
+
+    SkPaint panelPaint;
+    panelPaint.setAntiAlias(true);
+    panelPaint.setColor(SkColorSetARGB(0xD8, 0x12, 0x1A, 0x22));
+    panelPaint.setStyle(SkPaint::kFill_Style);
+    canvas->drawRoundRect(panel, 8.f, 8.f, panelPaint);
+
+    SkPaint borderPaint;
+    borderPaint.setAntiAlias(true);
+    borderPaint.setColor(SkColorSetARGB(0xFF, 0x6D, 0xCE, 0xF5));
+    borderPaint.setStyle(SkPaint::kStroke_Style);
+    borderPaint.setStrokeWidth(1.f);
+    canvas->drawRoundRect(panel, 8.f, 8.f, borderPaint);
+
+    SkPaint titlePaint;
+    titlePaint.setAntiAlias(true);
+    titlePaint.setColor(SkColorSetARGB(0xFF, 0xFF, 0xD1, 0x66));
+
+    SkPaint asciiPaint;
+    asciiPaint.setAntiAlias(true);
+    asciiPaint.setColor(SkColorSetARGB(0xFF, 0x7D, 0xFF, 0xB3));
+
+    SkPaint cjkPaint;
+    cjkPaint.setAntiAlias(true);
+    cjkPaint.setColor(SkColorSetARGB(0xFF, 0xB6, 0xE4, 0xFF));
+
+    SkPaint weightPaint;
+    weightPaint.setAntiAlias(true);
+    weightPaint.setColor(SkColorSetARGB(0xFF, 0xFF, 0xC7, 0x7A));
+
+    SkPaint statusPaint;
+    statusPaint.setAntiAlias(true);
+    statusPaint.setColor(SkColorSetARGB(0xFF, 0xFF, 0xFF, 0xFF));
+
+    SkPaint shadowPaint;
+    shadowPaint.setAntiAlias(true);
+    shadowPaint.setColor(SkColorSetARGB(0xAA, 0x00, 0x00, 0x00));
+
+    SkFont titleFont;
+    titleFont.setSize(30.f);
+    SkFont bodyFont;
+    bodyFont.setSize(24.f);
+
+    static sk_sp<SkFontMgr> mgr = []() {
+        sk_sp<SkFontMgr> created = SkFontMgr_New_OHOS();
+        if (!created) {
+            created = SkFontMgr::RefEmpty();
+        }
+        return created;
+    }();
+
+    static bool loggedFontMgr = false;
+    if (!loggedFontMgr) {
+        loggedFontMgr = true;
+        int families = mgr ? mgr->countFamilies() : -1;
+        SkString firstFamily;
+        if (mgr && families > 0) {
+            mgr->getFamilyName(0, &firstFamily);
+        }
+        OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                     "FontMgr probe: families=%{public}d first='%{public}s'",
+                     families, firstFamily.c_str());
+    }
+
+    sk_sp<SkTypeface> defaultTf = nullptr;
+    sk_sp<SkTypeface> cjkTf = nullptr;
+    sk_sp<SkTypeface> krTf = nullptr;
+    if (mgr) {
+        defaultTf = mgr->matchFamilyStyle(nullptr, SkFontStyle());
+
+        const char* zhHans[] = {"zh-Hans"};
+        cjkTf = mgr->matchFamilyStyleCharacter(nullptr, SkFontStyle(), zhHans, 1, 0x4F60);
+
+        const char* ko[] = {"ko"};
+        krTf = mgr->matchFamilyStyleCharacter(nullptr, SkFontStyle(), ko, 1, 0xAC00);
+    }
+    if (defaultTf) {
+        bodyFont.setTypeface(defaultTf);
+        titleFont.setTypeface(defaultTf);
+    }
+
+    SkFont cjkFont = bodyFont;
+    if (cjkTf) {
+        cjkFont.setTypeface(cjkTf);
+    }
+
+    SkFont w100Font = bodyFont;
+    SkFont w200Font = bodyFont;
+    SkFont w700Font = bodyFont;
+    w100Font.setSize(30.f);
+    w200Font.setSize(30.f);
+    w700Font.setSize(30.f);
+    if (mgr) {
+        sk_sp<SkTypeface> w100Tf = mgr->matchFamilyStyle(nullptr,
+            SkFontStyle(100, SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant));
+        sk_sp<SkTypeface> w200Tf = mgr->matchFamilyStyle(nullptr,
+            SkFontStyle(200, SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant));
+        sk_sp<SkTypeface> w700Tf = mgr->matchFamilyStyle(nullptr,
+            SkFontStyle(700, SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant));
+        if (w100Tf) {
+            w100Font.setTypeface(w100Tf);
+        }
+        if (w200Tf) {
+            w200Font.setTypeface(w200Tf);
+        }
+        if (w700Tf) {
+            w700Font.setTypeface(w700Tf);
+        }
+    }
+
+    static bool loggedTrace1234 = false;
+    if (!loggedTrace1234 && mgr) {
+        loggedTrace1234 = true;
+
+        const auto slantToText = [](SkFontStyle::Slant s) {
+            switch (s) {
+            case SkFontStyle::kUpright_Slant:
+                return "upright";
+            case SkFontStyle::kItalic_Slant:
+                return "italic";
+            case SkFontStyle::kOblique_Slant:
+                return "oblique";
+            }
+            return "unknown";
+        };
+
+        const auto logTypefaceInfo = [&](const char* tag, SkTypeface* tf) {
+            if (!tf) {
+                OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                             "%{public}s <null>", tag);
+                return;
+            }
+            SkString fam;
+            tf->getFamilyName(&fam);
+            const SkFontStyle style = tf->fontStyle();
+            OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                         "%{public}s family='%{public}s' id=%{public}u style(weight=%{public}d width=%{public}d slant=%{public}s)",
+                         tag,
+                         fam.c_str(),
+                         static_cast<unsigned int>(tf->uniqueID()),
+                         style.weight(),
+                         style.width(),
+                         slantToText(style.slant()));
+        };
+
+        // TRACE-1: baseline default match and its declared style info.
+        sk_sp<SkTypeface> traceBase = mgr->matchFamilyStyle(nullptr, SkFontStyle());
+        OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                     "[TRACE-1] baseline default match");
+        logTypefaceInfo("[TRACE-1] default", traceBase.get());
+
+        // TRACE-2: requested weight -> matched typeface mapping.
+        sk_sp<SkTypeface> trace100 = mgr->matchFamilyStyle(
+            nullptr, SkFontStyle(100, SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant));
+        sk_sp<SkTypeface> trace200 = mgr->matchFamilyStyle(
+            nullptr, SkFontStyle(200, SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant));
+        sk_sp<SkTypeface> trace700 = mgr->matchFamilyStyle(
+            nullptr, SkFontStyle(700, SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant));
+        OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                     "[TRACE-2] request weight mapping (100/200/700)");
+        logTypefaceInfo("[TRACE-2] req=100", trace100.get());
+        logTypefaceInfo("[TRACE-2] req=200", trace200.get());
+        logTypefaceInfo("[TRACE-2] req=700", trace700.get());
+
+        // TRACE-3: typefaces actually bound on SkFont objects used by overlay draw.
+        OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                     "[TRACE-3] overlay bound font objects");
+        logTypefaceInfo("[TRACE-3] w100Font", w100Font.getTypeface());
+        logTypefaceInfo("[TRACE-3] w200Font", w200Font.getTypeface());
+        logTypefaceInfo("[TRACE-3] w700Font", w700Font.getTypeface());
+
+        // TRACE-4: synthetic embolden feasibility probe on current 700 font.
+        constexpr const char* kProbeText = "Hamburgefonstiv 123";
+        const float normalW = w700Font.measureText(kProbeText, strlen(kProbeText), SkTextEncoding::kUTF8);
+        SkFont emboldenFont = w700Font;
+        emboldenFont.setEmbolden(true);
+        const float emboldenW = emboldenFont.measureText(kProbeText, strlen(kProbeText), SkTextEncoding::kUTF8);
+        OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                     "[TRACE-4] synthetic embolden probe normalWidth=%.2f emboldenWidth=%.2f emboldenApplied=%{public}s",
+                     normalW,
+                     emboldenW,
+                     emboldenW > normalW ? "yes" : "no/weak");
+    }
+
+    static bool loggedFallback = false;
+    if (!loggedFallback) {
+        loggedFallback = true;
+
+        const auto logFamilyResult = [](SkFontMgr* fontMgr, const char* requested) {
+            if (!fontMgr) {
+                return;
+            }
+            sk_sp<SkTypeface> tf = fontMgr->matchFamilyStyle(requested, SkFontStyle());
+            if (tf) {
+                SkString hit;
+                tf->getFamilyName(&hit);
+                OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                             "Fallback probe matchFamilyStyle('%{public}s') -> '%{public}s'",
+                             requested ? requested : "<null>", hit.c_str());
+            } else {
+                OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                             "Fallback probe matchFamilyStyle('%{public}s') -> <null>",
+                             requested ? requested : "<null>");
+            }
+        };
+
+        const auto logCharFallbackResult = [](SkFontMgr* fontMgr, const char* tag,
+                                              SkUnichar codepoint, const char* label) {
+            if (!fontMgr) {
+                return;
+            }
+            const char* langs[] = {tag};
+            sk_sp<SkTypeface> tf = fontMgr->matchFamilyStyleCharacter(
+                nullptr, SkFontStyle(), langs, 1, codepoint);
+            if (tf) {
+                SkString hit;
+                tf->getFamilyName(&hit);
+                OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                             "Fallback probe char[%{public}s] U+%{public}04X lang=%{public}s -> '%{public}s'",
+                             label, static_cast<unsigned int>(codepoint), tag, hit.c_str());
+            } else {
+                OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                             "Fallback probe char[%{public}s] U+%{public}04X lang=%{public}s -> <null>",
+                             label, static_cast<unsigned int>(codepoint), tag);
+            }
+        };
+
+        if (mgr) {
+            const int familyCount = mgr->countFamilies();
+            OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                         "Fallback probe begin: familyCount=%{public}d", familyCount);
+            const int sampleCount = std::min(familyCount, 16);
+            for (int i = 0; i < sampleCount; ++i) {
+                SkString family;
+                mgr->getFamilyName(i, &family);
+                OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                             "Fallback probe family[%{public}d]='%{public}s'", i, family.c_str());
+            }
+            logFamilyResult(mgr.get(), "HarmonyOS-Sans");
+            logFamilyResult(mgr.get(), "HarmonyOS-Sans-Light");
+            logFamilyResult(mgr.get(), "HarmonyOS-Sans-Medium");
+            logFamilyResult(mgr.get(), "HarmonyOS-Sans-Bold");
+            logFamilyResult(mgr.get(), "Noto Sans CJK KR");
+            logFamilyResult(mgr.get(), "sans-serif");
+            logFamilyResult(mgr.get(), nullptr);
+
+            {
+                sk_sp<SkTypeface> tf = mgr->matchFamilyStyle(
+                    nullptr, SkFontStyle(100, SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant));
+                if (tf) {
+                    SkString hit;
+                    tf->getFamilyName(&hit);
+                    OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                                 "Fallback probe default family weight=100 -> '%{public}s'",
+                                 hit.c_str());
+                }
+            }
+            {
+                sk_sp<SkTypeface> tf = mgr->matchFamilyStyle(
+                    nullptr, SkFontStyle(200, SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant));
+                if (tf) {
+                    SkString hit;
+                    tf->getFamilyName(&hit);
+                    OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                                 "Fallback probe default family weight=200 -> '%{public}s'",
+                                 hit.c_str());
+                }
+            }
+            {
+                sk_sp<SkTypeface> tf = mgr->matchFamilyStyle(
+                    nullptr, SkFontStyle(700, SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant));
+                if (tf) {
+                    SkString hit;
+                    tf->getFamilyName(&hit);
+                    OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                                 "Fallback probe default family weight=700 -> '%{public}s'",
+                                 hit.c_str());
+                }
+            }
+
+            logCharFallbackResult(mgr.get(), "zh-Hans", 0x4F60, "CJK-zh");
+            logCharFallbackResult(mgr.get(), "ko", 0xAC00, "Hangul-ko");
+            logCharFallbackResult(mgr.get(), "en", 'A', "ASCII-en");
+            OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent", "Fallback probe end");
+        }
+    }
+
+    const float probe = bodyFont.measureText("A", 1, SkTextEncoding::kUTF8);
+    const bool fontUsable = probe > 0.0f;
+    static bool loggedMissing = false;
+    if (!fontUsable && !loggedMissing) {
+        loggedMissing = true;
+        OH_LOG_Print(LOG_APP, LOG_ERROR, SKM_LOG_DOMAIN, "SkiaXComponent",
+                     "Overlay font probe failed: default SkFont cannot render glyphs");
+    }
+    if (!fontUsable) {
+        // Non-text fallback marker to show font initialization failed.
+        SkPaint markerPaint;
+        markerPaint.setAntiAlias(true);
+        markerPaint.setColor(SkColorSetARGB(0xFF, 0xFF, 0x44, 0x44));
+        canvas->drawCircle(panel.right() - 14.f, panel.y() + 14.f, 5.f, markerPaint);
+    }
+
+    const float x = panel.x() + 14.f;
+    float y = panel.y() + 38.f;
+
+    canvas->drawString("Skia m150 Font Test Overlay", x + 1.f, y + 1.f, titleFont, shadowPaint);
+    canvas->drawString("Skia m150 Font Test Overlay", x, y, titleFont, titlePaint);
+    y += 34.f;
+    canvas->drawString("ASCII: The quick brown fox jumps over 13 lazy dogs.", x + 1.f, y + 1.f, bodyFont, shadowPaint);
+    canvas->drawString("ASCII: The quick brown fox jumps over 13 lazy dogs.", x, y, bodyFont, asciiPaint);
+    y += 30.f;
+    canvas->drawString(u8"CJK: 你好，鸿蒙字体渲染测试。", x + 1.f, y + 1.f, cjkFont, shadowPaint);
+    canvas->drawString(u8"CJK: 你好，鸿蒙字体渲染测试。", x, y, cjkFont, cjkPaint);
+    y += 30.f;
+
+    canvas->drawString("Default family, weight=100", x + 1.f, y + 1.f, w100Font, shadowPaint);
+    canvas->drawString("Default family, weight=100", x, y, w100Font, weightPaint);
+    y += 36.f;
+    canvas->drawString("Default family, weight=200", x + 1.f, y + 1.f, w200Font, shadowPaint);
+    canvas->drawString("Default family, weight=200", x, y, w200Font, weightPaint);
+    y += 36.f;
+    canvas->drawString("Default family, weight=700", x + 1.f, y + 1.f, w700Font, shadowPaint);
+    canvas->drawString("Default family, weight=700", x, y, w700Font, weightPaint);
+    y += 38.f;
+
+    char status[192];
+    snprintf(status, sizeof(status), "Sprites=%zu View=%.0fx%.0f FontProbe=%s CJKFallback=%s KOFallback=%s",
+             spriteCount,
+             viewW,
+             viewH,
+             fontUsable ? "ok" : "missing",
+             cjkTf ? "hit" : "miss",
+             krTf ? "hit" : "miss");
+    canvas->drawString(status, x + 1.f, y + 1.f, bodyFont, shadowPaint);
+    canvas->drawString(status, x, y, bodyFont, statusPaint);
 }
 
 SkiaGLRenderer::SkiaGLRenderer() = default;
@@ -514,6 +868,8 @@ void SkiaGLRenderer::drawFrame() {
     for (size_t i = 0; i < n; ++i) {
         impl->sprites[i].onDraw(canvas);
     }
+
+    DrawFontTestOverlay(canvas, n, viewW, viewH);
 
     impl->grContext->flushAndSubmit();
     eglSwapBuffers(impl->eglDisplay, impl->eglSurface);

@@ -4,76 +4,11 @@
 #include <cstring>
 #ifdef __OHOS__
 #include <hilog/log.h>
-#include <mutex>
-#include <unordered_map>
 #define SKM_LOG_DOMAIN 0xA000
-#define OH_XCOMPONENT_ID_BUF_SIZE 129
 #endif
 
 #ifdef __OHOS__
 static SkiaGLRenderer g_renderer;
-static SkiaGLRenderer g_renderer_1;
-
-static std::mutex g_componentMutex;
-static std::unordered_map<OH_NativeXComponent*, SkiaGLRenderer*> g_componentToRenderer;
-
-static bool ReadXComponentId(OH_NativeXComponent* component, char* id, size_t idCap) {
-    if (!component || !id || idCap < 2) {
-        return false;
-    }
-    uint64_t idSize = static_cast<uint64_t>(idCap);
-    if (OH_NativeXComponent_GetXComponentId(component, id, &idSize) != 0) {
-        return false;
-    }
-    id[idCap - 1] = '\0';
-    return id[0] != '\0';
-}
-
-static SkiaGLRenderer* RendererForId(const char* id) {
-    if (id && std::strcmp(id, "skiaSurface2") == 0) {
-        return &g_renderer_1;
-    }
-    return &g_renderer;
-}
-
-static SkiaGLRenderer* RendererForComponent(OH_NativeXComponent* component) {
-    {
-        std::lock_guard<std::mutex> lock(g_componentMutex);
-        auto it = g_componentToRenderer.find(component);
-        if (it != g_componentToRenderer.end()) {
-            return it->second;
-        }
-    }
-    char id[OH_XCOMPONENT_ID_BUF_SIZE] = {};
-    if (ReadXComponentId(component, id, sizeof(id))) {
-        SkiaGLRenderer* r = RendererForId(id);
-        OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
-                     "RendererForComponent id=%{public}s -> slot %{public}d", id,
-                     r == &g_renderer_1 ? 1 : 0);
-        return r;
-    }
-    OH_LOG_Print(LOG_APP, LOG_WARN, SKM_LOG_DOMAIN, "SkiaXComponent",
-                 "RendererForComponent: GetXComponentId fail, default slot 0");
-    return &g_renderer;
-}
-
-static const char* TagForRenderer(SkiaGLRenderer* renderer) {
-    return renderer == &g_renderer_1 ? "skiaSurface2" : "skiaSurface";
-}
-
-static void BindComponent(OH_NativeXComponent* component, SkiaGLRenderer* renderer) {
-    std::lock_guard<std::mutex> lock(g_componentMutex);
-    g_componentToRenderer[component] = renderer;
-}
-
-static void UnbindComponent(OH_NativeXComponent* component) {
-    std::lock_guard<std::mutex> lock(g_componentMutex);
-    g_componentToRenderer.erase(component);
-}
-
-static void PrepareRenderer(SkiaGLRenderer& renderer, int slot) {
-    renderer.setVisualSlot(slot);
-}
 
 static void AttachRenderer(SkiaGLRenderer& renderer, const char* tag,
                            OH_NativeXComponent* component, void* window) {
@@ -103,19 +38,15 @@ static void ResizeRenderer(SkiaGLRenderer& renderer, OH_NativeXComponent* compon
 }
 
 static void OnSurfaceCreated(OH_NativeXComponent* component, void* window) {
-    SkiaGLRenderer* renderer = RendererForComponent(component);
-    BindComponent(component, renderer);
-    AttachRenderer(*renderer, TagForRenderer(renderer), component, window);
+    AttachRenderer(g_renderer, "skiaSurface", component, window);
 }
 
 static void OnSurfaceChanged(OH_NativeXComponent* component, void* window) {
-    ResizeRenderer(*RendererForComponent(component), component, window);
+    ResizeRenderer(g_renderer, component, window);
 }
 
 static void OnSurfaceDestroyed(OH_NativeXComponent* component, void* window) {
-    SkiaGLRenderer* renderer = RendererForComponent(component);
-    renderer->release();
-    UnbindComponent(component);
+    g_renderer.release();
 }
 
 static void OnTouchEvent(OH_NativeXComponent* component, void* window) {}
@@ -126,10 +57,6 @@ static NativeXComponentCallback s_xcomponentCallback = {
     .OnSurfaceDestroyed = OnSurfaceDestroyed,
     .OnTouchEvent = OnTouchEvent,
 };
-
-static SkiaGLRenderer* RendererForSlot(int slot) {
-    return slot == 1 ? &g_renderer_1 : &g_renderer;
-}
 
 static napi_value NapiGetNativeXComponent(napi_env env, napi_callback_info info) {
     napi_value thisArg = nullptr;
@@ -153,30 +80,14 @@ static napi_value BurstDraw(napi_env env, napi_callback_info info) {
     return nullptr;
 }
 
-static napi_value BurstDraw2(napi_env env, napi_callback_info info) {
-    g_renderer_1.burstDraw();
-    return nullptr;
-}
-
 static napi_value ReduceSprites(napi_env env, napi_callback_info info) {
     g_renderer.reduceSprites();
-    return nullptr;
-}
-
-static napi_value ReduceSprites2(napi_env env, napi_callback_info info) {
-    g_renderer_1.reduceSprites();
     return nullptr;
 }
 
 static napi_value GetSpriteCount(napi_env env, napi_callback_info info) {
     napi_value result = nullptr;
     napi_create_int32(env, g_renderer.spriteCount(), &result);
-    return result;
-}
-
-static napi_value GetSpriteCount2(napi_env env, napi_callback_info info) {
-    napi_value result = nullptr;
-    napi_create_int32(env, g_renderer_1.spriteCount(), &result);
     return result;
 }
 
@@ -188,20 +99,14 @@ static napi_value RegisterXComponent(napi_env env, napi_callback_info info) {
 
     int64_t ptr = 0;
     napi_get_value_int64(env, args[0], &ptr);
-    int32_t slot = 0;
-    if (argc >= 2) {
-        napi_get_value_int32(env, args[1], &slot);
-    }
 
     OH_NativeXComponent* comp = reinterpret_cast<OH_NativeXComponent*>(ptr);
     if (!comp) return nullptr;
 
-    SkiaGLRenderer* renderer = RendererForSlot(slot);
-    PrepareRenderer(*renderer, slot);
-    BindComponent(comp, renderer);
+    g_renderer.setVisualSlot(0);
     OH_NativeXComponent_RegisterCallback(comp, &s_xcomponentCallback);
     OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
-                 "registerXComponent slot=%{public}d %{public}s", slot, TagForRenderer(renderer));
+                 "registerXComponent single instance skiaSurface");
     return nullptr;
 }
 
@@ -214,12 +119,10 @@ static void TryRegisterFromExports(napi_env env, napi_value exports) {
     if (napi_unwrap(env, exportInstance, reinterpret_cast<void**>(&comp)) != napi_ok || !comp) {
         return;
     }
-    SkiaGLRenderer* renderer = RendererForComponent(comp);
-    PrepareRenderer(*renderer, renderer == &g_renderer_1 ? 1 : 0);
-    BindComponent(comp, renderer);
+    g_renderer.setVisualSlot(0);
     OH_NativeXComponent_RegisterCallback(comp, &s_xcomponentCallback);
     OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
-                 "TryRegisterFromExports %{public}s", TagForRenderer(renderer));
+                 "TryRegisterFromExports single instance skiaSurface");
 }
 #endif
 
@@ -243,18 +146,14 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "getNativeXComponent", nullptr, NapiGetNativeXComponent, nullptr, nullptr, nullptr, napi_default,
             nullptr },
         { "burstDraw", nullptr, BurstDraw, nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "burstDraw2", nullptr, BurstDraw2, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "reduceSprites", nullptr, ReduceSprites, nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "reduceSprites2", nullptr, ReduceSprites2, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getSpriteCount", nullptr, GetSpriteCount, nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "getSpriteCount2", nullptr, GetSpriteCount2, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "registerXComponent", nullptr, RegisterXComponent, nullptr, nullptr, nullptr, napi_default, nullptr },
 #endif
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
 #ifdef __OHOS__
     g_renderer.setVisualSlot(0);
-    g_renderer_1.setVisualSlot(1);
     TryRegisterFromExports(env, exports);
 #endif
     return exports;

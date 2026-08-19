@@ -4,25 +4,16 @@ export const add: (a: number, b: number) => number;
 export function getNativeXComponent(): number;
 
 /**
- * 注册 XComponent native 句柄。
- * @param slot 0 = 上屏 g_renderer，1 = 下屏 g_renderer_1
+ * 注册 XComponent native 句柄（单实例）。
+ * 兼容旧调用方式：slot 参数可省略。
  */
-export function registerXComponent(nativePtr: number, slot: number): void;
+export function registerXComponent(nativePtr: number, slot?: number): void;
 
-/** Surface 1（上屏）：每次 +80 精灵，上限 10000 */
+/** Surface（上屏）：每次 +80 精灵，上限 10000 */
 export function burstDraw(): void;
 
-/** Surface 2（下屏）：每次 +80 精灵，上限 10000 */
-export function burstDraw2(): void;
-
-/** Surface 1（上屏）：每次 -80 精灵，下限 0 */
+/** Surface（上屏）：每次 -80 精灵，下限 0 */
 export function reduceSprites(): void;
 
-/** Surface 2（下屏）：每次 -80 精灵，下限 0 */
-export function reduceSprites2(): void;
-
-/** Surface 1 当前精灵数量 */
+/** Surface 当前精灵数量 */
 export function getSpriteCount(): number;
-
-/** Surface 2 当前精灵数量 */
-export function getSpriteCount2(): number;

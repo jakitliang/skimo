@@ -20,7 +20,7 @@ include_directories(${NATIVERENDER_ROOT_PATH}
 
 set(ENTRY_SOURCES napi_init.cpp)
 if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
-    list(APPEND ENTRY_SOURCES skia_gl_renderer.cpp)
+    list(APPEND ENTRY_SOURCES skia_gl_renderer.cpp skia_ohos_log_bridge.cpp)
     add_compile_definitions(__OHOS__=1)
 endif()
 
