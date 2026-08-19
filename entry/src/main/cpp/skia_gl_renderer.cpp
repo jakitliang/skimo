@@ -581,6 +581,32 @@ static void DrawFontTestOverlay(SkCanvas* canvas, size_t spriteCount, float view
     canvas->drawString(status, x, y, bodyFont, statusPaint);
 }
 
+static void LogFallbackCoverageReport(const std::string& report)
+{
+    if (report.empty()) {
+        OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+            "[FALLBACK-CHECK] empty-report");
+        return;
+    }
+
+    size_t begin = 0;
+    while (begin < report.size()) {
+        size_t end = report.find('\n', begin);
+        if (end == std::string::npos) {
+            end = report.size();
+        }
+        const std::string line = report.substr(begin, end - begin);
+        if (!line.empty()) {
+            OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+                "[FALLBACK-CHECK] %{public}s", line.c_str());
+        }
+        if (end == report.size()) {
+            break;
+        }
+        begin = end + 1;
+    }
+}
+
 SkiaGLRenderer::SkiaGLRenderer() = default;
 
 SkiaGLRenderer::~SkiaGLRenderer() {
@@ -815,6 +841,79 @@ int SkiaGLRenderer::spriteCount() const {
     return static_cast<int>(impl->sprites.size());
 }
 
+std::string SkiaGLRenderer::runFallbackCoverageChecks() const {
+    sk_sp<SkFontMgr> mgr = SkFontMgr_New_OHOS();
+    if (!mgr) {
+        mgr = SkFontMgr::RefEmpty();
+    }
+    if (!mgr) {
+        return "fallback-check fail=1 reason=fontmgr_unavailable";
+    }
+
+    struct ProbeCase {
+        const char* lang;
+        SkUnichar codepoint;
+        const char* label;
+    };
+
+    const ProbeCase probes[] = {
+        {"zh-Hans", 0x4F60, "CJK_ZH_U4F60"},
+        {"ko", 0xAC00, "HANGUL_KO_UAC00"},
+        {"en", static_cast<SkUnichar>('A'), "ASCII_EN_A"},
+    };
+    const int weights[] = {100, 400, 700};
+
+    int pass = 0;
+    int fail = 0;
+    std::string details;
+    details.reserve(1024);
+    char line[320];
+
+    for (const ProbeCase& probe : probes) {
+        for (int weight : weights) {
+            const char* langs[] = {probe.lang};
+            SkFontStyle style(weight, SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant);
+            sk_sp<SkTypeface> tf = mgr->matchFamilyStyleCharacter(nullptr, style, langs, 1, probe.codepoint);
+            if (!tf) {
+                ++fail;
+                snprintf(line, sizeof(line),
+                    "FAIL label=%s lang=%s weight=%d reason=miss\n",
+                    probe.label,
+                    probe.lang,
+                    weight);
+                details += line;
+                continue;
+            }
+
+            const bool hasGlyph = tf->unicharToGlyph(probe.codepoint) != 0;
+            SkString family;
+            tf->getFamilyName(&family);
+            if (hasGlyph) {
+                ++pass;
+                snprintf(line, sizeof(line),
+                    "PASS label=%s lang=%s weight=%d family=%s\n",
+                    probe.label,
+                    probe.lang,
+                    weight,
+                    family.c_str());
+            } else {
+                ++fail;
+                snprintf(line, sizeof(line),
+                    "FAIL label=%s lang=%s weight=%d reason=bad_hit family=%s\n",
+                    probe.label,
+                    probe.lang,
+                    weight,
+                    family.c_str());
+            }
+            details += line;
+        }
+    }
+
+    std::string summary = "fallback-check pass=" + std::to_string(pass) +
+        " fail=" + std::to_string(fail) + "\n";
+    return summary + details;
+}
+
 void SkiaGLRenderer::stopRenderLoop() {
     SkiaGLRendererImpl* impl = pImpl_.get();
     if (!impl) return;
@@ -855,6 +954,12 @@ void SkiaGLRenderer::drawFrame() {
     const float viewH = static_cast<float>(impl->height.load(std::memory_order_relaxed));
     if (viewW <= 0.f || viewH <= 0.f) {
         return;
+    }
+
+    static bool loggedFallbackCoverage = false;
+    if (!loggedFallbackCoverage) {
+        loggedFallbackCoverage = true;
+        LogFallbackCoverageReport(this->runFallbackCoverageChecks());
     }
 
     SkCanvas* canvas = impl->skSurface->getCanvas();

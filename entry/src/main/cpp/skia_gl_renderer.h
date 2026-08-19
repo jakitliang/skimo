@@ -3,6 +3,7 @@
 
 #ifdef __OHOS__
 #include <memory>
+#include <string>
 
 struct SkiaGLRendererImpl;
 
@@ -24,6 +25,7 @@ struct SkiaGLRenderer {
     void reduceSprites();
 
     int spriteCount() const;
+    std::string runFallbackCoverageChecks() const;
 
 private:
     void drawFrame();
