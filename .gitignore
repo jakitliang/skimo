@@ -56,3 +56,8 @@ skimo_demo.png
 .clangd
 .hvigor
 .idea
+
+# opt
+entry/src/main/cpp/opt
+entry/src/main/cpp/opt/
+entry/src/main/cpp/opt/skia
