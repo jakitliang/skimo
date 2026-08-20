@@ -4,6 +4,18 @@
 set(SKIA_OPT_DIR "${CMAKE_SOURCE_DIR}/opt" CACHE PATH "Third-party (opt) root")
 set(SKIA_ROOT "${SKIA_OPT_DIR}/skia" CACHE PATH "Skia source root")
 
+if(CMAKE_BUILD_TYPE)
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" _cmake_build_type_upper)
+else()
+    set(_cmake_build_type_upper "RELEASE")
+endif()
+
+if(_cmake_build_type_upper STREQUAL "DEBUG")
+    set(_skia_cfg "Debug")
+else()
+    set(_skia_cfg "Release")
+endif()
+
 # 检测架构以选择 out 目录（可覆盖）
 if(CMAKE_OSX_ARCHITECTURES)
     list(GET CMAKE_OSX_ARCHITECTURES 0 _arch)
@@ -19,17 +31,25 @@ endif()
 set(SKIA_TARGET "${CMAKE_SYSTEM_NAME}")
 
 if(SKIA_TARGET MATCHES "Darwin")
-    set(_skia_out_name "Release-macos-${_arch_lower}")
+    set(_skia_out_name "${_skia_cfg}-macos-${_arch_lower}")
 elseif(SKIA_TARGET MATCHES "OHOS")
-    set(_skia_out_name "Release-ohos-${_arch_lower}")
+    set(_skia_out_name "${_skia_cfg}-ohos-${_arch_lower}")
 elseif(SKIA_TARGET MATCHES "Linux")
-    set(_skia_out_name "Release-linux-${_arch_lower}")
+    set(_skia_out_name "${_skia_cfg}-linux-${_arch_lower}")
 endif()
 
 set(SKIA_BUILD_OUT "${SKIA_ROOT}/out/${_skia_out_name}")
 
+message(STATUS "[FindSkia] target=${SKIA_TARGET}, arch=${_arch_lower}")
+message(STATUS "[FindSkia] CMAKE_BUILD_TYPE='${CMAKE_BUILD_TYPE}', resolved_skia_cfg='${_skia_cfg}'")
+message(STATUS "[FindSkia] SKIA_ROOT='${SKIA_ROOT}'")
+message(STATUS "[FindSkia] SKIA_BUILD_OUT='${SKIA_BUILD_OUT}'")
+
 if(NOT EXISTS "${SKIA_BUILD_OUT}/libskia.a")
-    message(FATAL_ERROR "Skia not found at ${SKIA_BUILD_OUT}. Build Skia first, e.g.: cd opt/skia && gn gen out/Release-macos-arm64 && ninja -C out/Release-macos-arm64")
+    message(FATAL_ERROR
+        "Skia not found at ${SKIA_BUILD_OUT}. "
+        "Expected ${_skia_cfg} output for current build type. "
+        "For OHOS arm64 examples: out/Debug-ohos-arm64 (Debug) or out/Release-ohos-arm64 (Release).")
 endif()
 
 # Skia 内部用 "include/core/xxx.h"，需要根目录在 include 路径；
@@ -55,6 +75,8 @@ set(SKIA_DEPS_RESOLVED)
 foreach(LIB ${SKIA_DEPS})
     if(EXISTS "${LIB}")
         list(APPEND SKIA_DEPS_RESOLVED "${LIB}")
+    else()
+        message(STATUS "[FindSkia] optional dep missing: ${LIB}")
     endif()
 endforeach()
 
@@ -70,6 +92,8 @@ set(SKIA_MODULE_LIBS_RESOLVED)
 foreach(LIB ${SKIA_MODULE_LIBS})
     if(EXISTS "${LIB}")
         list(APPEND SKIA_MODULE_LIBS_RESOLVED "${LIB}")
+    else()
+        message(STATUS "[FindSkia] optional module missing: ${LIB}")
     endif()
 endforeach()
 
@@ -101,4 +125,6 @@ set_target_properties(skia PROPERTIES
     INTERFACE_LINK_LIBRARIES "${SKIA_DEPS_RESOLVED};${SKIA_MODULE_LIBS_RESOLVED};${SKIA_SYSTEM_LIBS};z"
 )
 
-message(STATUS "Skia: ${SKIA_ROOT} (out: ${SKIA_BUILD_OUT})")
+message(STATUS "[FindSkia] Skia root: ${SKIA_ROOT}")
+message(STATUS "[FindSkia] Skia out: ${SKIA_BUILD_OUT}")
+message(STATUS "[FindSkia] imported lib: ${SKIA_LIBRARY_DIR}/libskia.a")

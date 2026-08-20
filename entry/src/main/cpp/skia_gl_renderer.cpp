@@ -19,6 +19,9 @@
 #include "include/core/SkPathBuilder.h"
 #include "include/core/SkSurface.h"
 #include "include/core/SkTypeface.h"
+#include "include/gpu/graphite/Context.h"
+#include "include/gpu/graphite/ContextOptions.h"
+#include "include/gpu/graphite/vk/VulkanGraphiteContext.h"
 #include "include/gpu/ganesh/GrBackendSurface.h"
 #include "include/gpu/ganesh/GrDirectContext.h"
 #include "include/gpu/ganesh/SkSurfaceGanesh.h"
@@ -27,6 +30,7 @@
 #include "include/gpu/ganesh/gl/GrGLAssembleInterface.h"
 #include "include/gpu/ganesh/gl/GrGLInterface.h"
 #include "include/gpu/ganesh/gl/GrGLTypes.h"
+#include "include/gpu/vk/VulkanBackendContext.h"
 
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
@@ -42,6 +46,8 @@
 #include <vector>
 
 SK_API sk_sp<SkFontMgr> SkFontMgr_New_OHOS();
+
+static constexpr const char* kGraphiteTraceBuild = "GRAPHITE-TRACE-R2 " __DATE__ " " __TIME__;
 
 enum class SpriteShape : uint8_t {
     Circle,
@@ -144,10 +150,67 @@ struct SkiaGLRendererImpl {
     std::thread renderThread;
     int visualSlot = 0;
     void* nativeWindow = nullptr;
+    bool useGaneshFallback = true;
+    bool graphiteProbePassed = false;
 
     std::vector<Sprite> sprites;
     uint32_t spriteSeed = 0xC0FFEEu;
 };
+
+static bool ProbeGraphiteVulkanOnce()
+{
+    static bool sHasRun = false;
+    static bool sProbeOk = false;
+    if (sHasRun) {
+        return sProbeOk;
+    }
+    sHasRun = true;
+
+    OH_LOG_Print(LOG_APP, LOG_ERROR, SKM_LOG_DOMAIN, "SkiaXComponent",
+                 "GRAPHITE-PROBE begin [%{public}s]", kGraphiteTraceBuild);
+
+    void* vulkanLib = dlopen("libvulkan.so", RTLD_LAZY | RTLD_LOCAL);
+    const char* loadedLibName = "libvulkan.so";
+    if (!vulkanLib) {
+        vulkanLib = dlopen("libvulkan.z.so", RTLD_LAZY | RTLD_LOCAL);
+        loadedLibName = "libvulkan.z.so";
+    }
+    if (!vulkanLib) {
+        OH_LOG_Print(LOG_APP, LOG_ERROR, SKM_LOG_DOMAIN, "SkiaXComponent",
+                     "GRAPHITE-PROBE fail: vulkan loader not found");
+        return false;
+    }
+
+    if (!dlsym(vulkanLib, "vkGetInstanceProcAddr")) {
+        OH_LOG_Print(LOG_APP, LOG_ERROR, SKM_LOG_DOMAIN, "SkiaXComponent",
+                     "GRAPHITE-PROBE fail: vkGetInstanceProcAddr missing");
+        dlclose(vulkanLib);
+        return false;
+    }
+
+    // Link-time symbol readiness check: taking function pointer ensures symbols are resolvable.
+    using MakeVulkanFn = std::unique_ptr<skgpu::graphite::Context> (*)(
+        const skgpu::VulkanBackendContext&, const skgpu::graphite::ContextOptions&);
+    MakeVulkanFn makeVulkanFn = &skgpu::graphite::ContextFactory::MakeVulkan;
+    if (!makeVulkanFn) {
+        OH_LOG_Print(LOG_APP, LOG_ERROR, SKM_LOG_DOMAIN, "SkiaXComponent",
+                     "GRAPHITE-PROBE fail: Graphite MakeVulkan symbol unavailable");
+        dlclose(vulkanLib);
+        return false;
+    }
+
+    sProbeOk = true;
+    OH_LOG_Print(LOG_APP, LOG_ERROR, SKM_LOG_DOMAIN, "SkiaXComponent",
+                 "GRAPHITE-PROBE pass: vulkan loader ready (%{public}s), Graphite probe path enabled",
+                 loadedLibName);
+    OH_LOG_Print(LOG_APP, LOG_ERROR, SKM_LOG_DOMAIN, "SkiaXComponent",
+                 "GRAPHITE-PROBE pass: Graphite symbol link check ok (ContextFactory::MakeVulkan)");
+    OH_LOG_Print(LOG_APP, LOG_ERROR, SKM_LOG_DOMAIN, "SkiaXComponent",
+                 "GRAPHITE-PROBE note: current onscreen path still uses Ganesh until full Graphite rendering path is implemented");
+
+    dlclose(vulkanLib);
+    return sProbeOk;
+}
 
 static constexpr int kInitialSpriteCount = 64; // 24
 static constexpr int kBurstAddSprites = 1024; // 80
@@ -622,6 +685,14 @@ void SkiaGLRenderer::setVisualSlot(int slot) {
 }
 
 bool SkiaGLRenderer::attach(void* nativeWindow, float width, float height) {
+    OH_LOG_Print(LOG_APP, LOG_ERROR, SKM_LOG_DOMAIN, "SkiaXComponent",
+                 "GRAPHITE-ATTACH enter [%{public}s] UseGraphite=%{public}s window=%{public}p size=%.1fx%.1f",
+                 kGraphiteTraceBuild,
+                 UseGraphite ? "true" : "false",
+                 nativeWindow,
+                 width,
+                 height);
+
     if (nativeWindow == nullptr || width <= 0 || height <= 0) return false;
 
     SkiaGLRendererImpl* existing = pImpl_.get();
@@ -637,17 +708,26 @@ bool SkiaGLRenderer::attach(void* nativeWindow, float width, float height) {
 
     release();
 
+    bool graphiteOk = false;
     if constexpr (UseGraphite) {
-        OH_LOG_Print(LOG_APP, LOG_WARN, SKM_LOG_DOMAIN, "SkiaXComponent",
-            "Graphite path: not implemented; set UseGraphite=false");
-        return false;
+        graphiteOk = ProbeGraphiteVulkanOnce();
+        OH_LOG_Print(LOG_APP, LOG_ERROR, SKM_LOG_DOMAIN, "SkiaXComponent",
+            graphiteOk
+                ? "Graphite probe passed; fallback reason: Graphite onscreen submit path not implemented yet, continue with Ganesh"
+                : "Graphite probe failed; continue with Ganesh");
     }
 
     auto impl = std::make_unique<SkiaGLRendererImpl>();
     impl->visualSlot = visualSlot_;
     impl->nativeWindow = nativeWindow;
+    impl->graphiteProbePassed = graphiteOk;
+    impl->useGaneshFallback = true;
     impl->width.store(static_cast<int>(width), std::memory_order_relaxed);
     impl->height.store(static_cast<int>(height), std::memory_order_relaxed);
+
+    OH_LOG_Print(LOG_APP, LOG_ERROR, SKM_LOG_DOMAIN, "SkiaXComponent",
+                 "GRAPHITE-BACKEND mode=GaneshFallback probePassed=%{public}s",
+                 impl->graphiteProbePassed ? "true" : "false");
 
     EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (display == EGL_NO_DISPLAY) {
@@ -757,27 +837,22 @@ bool SkiaGLRenderer::attach(void* nativeWindow, float width, float height) {
 
     pImpl_ = std::move(impl);
     startRenderLoop();
-    OH_LOG_Print(LOG_APP, LOG_INFO, SKM_LOG_DOMAIN, "SkiaXComponent",
+    OH_LOG_Print(LOG_APP, LOG_ERROR, SKM_LOG_DOMAIN, "SkiaXComponent",
                  "attach ok, render loop started, sprites=%{public}zu", pImpl_->sprites.size());
     return true;
 }
 
 void SkiaGLRenderer::resize(float width, float height) {
-    if constexpr (UseGraphite) {
-        return;
-    }
     SkiaGLRendererImpl* impl = pImpl_.get();
     if (!impl || width <= 0 || height <= 0) return;
     impl->width.store(static_cast<int>(width), std::memory_order_relaxed);
     impl->height.store(static_cast<int>(height), std::memory_order_relaxed);
-    SyncSpriteBounds(impl->sprites, width, height);
+    if (impl->useGaneshFallback) {
+        SyncSpriteBounds(impl->sprites, width, height);
+    }
 }
 
 void SkiaGLRenderer::release() {
-    if constexpr (UseGraphite) {
-        pImpl_.reset();
-        return;
-    }
     stopRenderLoop();
 
     SkiaGLRendererImpl* impl = pImpl_.get();
@@ -944,11 +1019,20 @@ void SkiaGLRenderer::renderLoop() {
 }
 
 void SkiaGLRenderer::drawFrame() {
-    if constexpr (UseGraphite) {
+    SkiaGLRendererImpl* impl = pImpl_.get();
+    if (!impl) return;
+
+    if (!impl->useGaneshFallback) {
+        static bool loggedNoGraphiteOnscreen = false;
+        if (!loggedNoGraphiteOnscreen) {
+            loggedNoGraphiteOnscreen = true;
+            OH_LOG_Print(LOG_APP, LOG_ERROR, SKM_LOG_DOMAIN, "SkiaXComponent",
+                         "drawFrame: Graphite onscreen path not implemented yet");
+        }
         return;
     }
-    SkiaGLRendererImpl* impl = pImpl_.get();
-    if (!impl || !impl->skSurface) return;
+
+    if (!impl->skSurface) return;
 
     const float viewW = static_cast<float>(impl->width.load(std::memory_order_relaxed));
     const float viewH = static_cast<float>(impl->height.load(std::memory_order_relaxed));

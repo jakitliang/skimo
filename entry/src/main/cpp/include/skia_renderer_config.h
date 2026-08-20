@@ -12,6 +12,6 @@
 #ifndef SKIA_RENDERER_CONFIG_H
 #define SKIA_RENDERER_CONFIG_H
 
-constexpr bool UseGraphite = false;
+constexpr bool UseGraphite = true;
 
 #endif /* SKIA_RENDERER_CONFIG_H */
